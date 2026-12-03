@@ -596,10 +596,32 @@ function buildPageBrief(body) {
   return lines.join('\n');
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
-  const pathname = decodeURIComponent(url.pathname);
+/**
+ * Parse the request target once. `decodeURIComponent` throws URIError on a
+ * malformed escape (`GET /%`), and the handler is async, so an uncaught throw
+ * there rejects a promise nobody awaits and Node exits: one request killed the
+ * editor. Returns null when the target cannot be parsed.
+ */
+function parseRequest(rawUrl) {
+  try {
+    const url = new URL(rawUrl || '/', `http://127.0.0.1:${PORT}`);
+    return { url, pathname: decodeURIComponent(url.pathname) };
+  } catch {
+    return null;
+  }
+}
 
+const server = http.createServer((req, res) => {
+  handleRequest(req, res).catch((err) => {
+    // Any thrown route (bad path, racing fs stat, ENOSPC on save) must not take
+    // the process down; answer 500 while the response is still writable.
+    console.error('[http] erro não tratado:', err);
+    if (!res.headersSent) sendJson(res, 500, { error: 'Erro interno.' });
+    else res.destroy();
+  });
+});
+
+async function handleRequest(req, res) {
   const problem = securityProblem(req);
   if (problem) {
     res.writeHead(problem.status, {
@@ -609,6 +631,10 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ error: problem.error }));
     return;
   }
+
+  const parsed = parseRequest(req.url);
+  if (!parsed) return sendJson(res, 400, { error: 'Caminho inválido.' });
+  const { url, pathname } = parsed;
 
   // SSE stream
   if (req.method === 'GET' && pathname === '/api/events') {
@@ -1240,7 +1266,7 @@ const server = http.createServer(async (req, res) => {
 
   res.writeHead(404);
   res.end('Not found');
-});
+}
 
 setInterval(broadcastAgentStatus, 5000).unref();
 
